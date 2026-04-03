@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Error 153: YouTube needs a non–same-origin Referrer-Policy and a real HTTP origin; avoid file:// -->
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>User testing · Video click task</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --panel: rgba(20, 24, 30, 0.92);
+      --text: #e8eaed;
+      --accent: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    h1 {
+      font-size: 1.125rem;
+      font-weight: 600;
+      margin: 0 0 16px;
+      opacity: 0.9;
+    }
+    .player-shell {
+      position: relative;
+      width: 80%;
+      max-width: 100%;
+    }
+    .ratio {
+      position: relative;
+      width: 100%;
+      padding-bottom: 56.25%;
+      background: #000;
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    }
+    .ratio-inner {
+      position: absolute;
+      inset: 0;
+    }
+    #yt-player {
+      width: 100%;
+      height: 100%;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2;
+    }
+    .hud {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 3;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 14px;
+      background: var(--panel);
+      border-radius: 8px;
+      font-variant-numeric: tabular-nums;
+      font-size: 14px;
+      line-height: 1.35;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .hud strong { color: var(--accent); }
+    .fs-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 4;
+      pointer-events: auto;
+      padding: 8px 12px;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--panel);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .fs-btn:hover {
+      background: rgba(35, 40, 50, 0.95);
+    }
+    .target {
+      position: absolute;
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      background: #2563eb;
+      border: 2px solid #93c5fd;
+      box-shadow: 0 3px 14px rgba(37, 99, 235, 0.55);
+      cursor: pointer;
+      pointer-events: auto;
+      display: none;
+      transform: translate(-50%, -50%);
+    }
+    .target:active { transform: translate(-50%, -50%) scale(0.95); }
+    .player-shell:fullscreen,
+    .player-shell:-webkit-full-screen {
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      background: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .player-shell:fullscreen .ratio,
+    .player-shell:-webkit-full-screen .ratio {
+      padding-bottom: 0;
+      width: min(100vw, calc(100vh * 16 / 9));
+      aspect-ratio: 16 / 9;
+      height: auto;
+      max-height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <h1>User test: click the blue circle as soon as it appears</h1>
+  <div class="player-shell">
+    <div class="ratio">
+      <div class="ratio-inner">
+        <div id="yt-player"></div>
+        <div class="overlay">
+          <div class="hud" aria-live="polite">
+            <div>Clicks: <strong id="count">0</strong></div>
+            <div>Time left: <strong id="timer">10:00</strong></div>
+          </div>
+          <button type="button" class="fs-btn" id="fs-btn" title="Fullscreen (keeps counter and targets)">Fullscreen</button>
+          <button type="button" class="target" id="target" aria-label="Click target"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    var VIDEO_ID = "jw_o0xr8MWU";
+    var TEST_SECONDS = 10 * 60;
+    var CIRCLE_MIN_GAP_SEC = 2;
+    var CIRCLE_MAX_GAP_SEC = 10;
+
+    var player = null;
+    var clickCount = 0;
+    var remainingSec = TEST_SECONDS;
+    var timerId = null;
+    var circleTimerId = null;
+    var sessionEnded = false;
+
+    var elCount = document.getElementById("count");
+    var elTimer = document.getElementById("timer");
+    var elTarget = document.getElementById("target");
+    var elRatioInner = document.querySelector(".ratio-inner");
+    var elShell = document.querySelector(".player-shell");
+    var elFsBtn = document.getElementById("fs-btn");
+    var TARGET_R = 25;
+
+    function formatTime(sec) {
+      var m = Math.floor(sec / 60);
+      var s = sec % 60;
+      return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    function updateHud() {
+      elCount.textContent = String(clickCount);
+      elTimer.textContent = formatTime(remainingSec);
+    }
+
+    function endSession() {
+      if (sessionEnded) return;
+      sessionEnded = true;
+      if (timerId) clearInterval(timerId);
+      if (circleTimerId) clearTimeout(circleTimerId);
+      hideTarget();
+      try {
+        if (player && typeof player.pauseVideo === "function") player.pauseVideo();
+      } catch (e) {}
+      elTimer.textContent = "0:00";
+    }
+
+    function hideTarget() {
+      elTarget.style.display = "none";
+      elTarget.style.left = "";
+      elTarget.style.top = "";
+    }
+
+    function placeTargetRandom() {
+      var rect = elRatioInner.getBoundingClientRect();
+      var margin = TARGET_R + 8;
+      var w = rect.width;
+      var h = rect.height;
+      if (w < margin * 2 + 4 || h < margin * 2 + 4) return;
+      var cx = margin + Math.random() * Math.max(1, w - 2 * margin);
+      var cy = margin + Math.random() * Math.max(1, h - 2 * margin);
+      elTarget.style.left = cx + "px";
+      elTarget.style.top = cy + "px";
+      elTarget.style.display = "block";
+    }
+
+    function scheduleNextCircle() {
+      if (sessionEnded) return;
+      if (circleTimerId) clearTimeout(circleTimerId);
+      var gap = CIRCLE_MIN_GAP_SEC + Math.random() * (CIRCLE_MAX_GAP_SEC - CIRCLE_MIN_GAP_SEC);
+      circleTimerId = setTimeout(function () {
+        if (sessionEnded) return;
+        placeTargetRandom();
+      }, gap * 1000);
+    }
+
+    elTarget.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (sessionEnded) return;
+      if (elTarget.style.display !== "block") return;
+      clickCount += 1;
+      updateHud();
+      hideTarget();
+      scheduleNextCircle();
+    });
+
+    function isFs() {
+      return !!(document.fullscreenElement || document.webkitFullscreenElement);
+    }
+
+    function toggleFullscreen() {
+      if (!elShell) return;
+      if (!isFs()) {
+        var req = elShell.requestFullscreen || elShell.webkitRequestFullscreen;
+        if (req) req.call(elShell);
+      } else {
+        var exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) exit.call(document);
+      }
+    }
+
+    function syncFsBtnLabel() {
+      if (elFsBtn) elFsBtn.textContent = isFs() ? "Exit fullscreen" : "Fullscreen";
+    }
+
+    if (elFsBtn) elFsBtn.addEventListener("click", toggleFullscreen);
+    document.addEventListener("fullscreenchange", function () {
+      syncFsBtnLabel();
+      if (elTarget.style.display === "block") placeTargetRandom();
+    });
+    document.addEventListener("webkitfullscreenchange", function () {
+      syncFsBtnLabel();
+      if (elTarget.style.display === "block") placeTargetRandom();
+    });
+
+    function onYouTubeIframeAPIReady() {
+      player = new YT.Player("yt-player", {
+        videoId: VIDEO_ID,
+        host: "https://www.youtube-nocookie.com",
+        playerVars: (function () {
+          var pv = { playsinline: 1, rel: 0, modestbranding: 1, fs: 0 };
+          var o = window.location.origin;
+          if (o && /^https?:/i.test(window.location.protocol)) pv.origin = o;
+          return pv;
+        })(),
+        events: {
+          onReady: function () {
+            var root = document.getElementById("yt-player");
+            var frame = root && root.querySelector && root.querySelector("iframe");
+            if (frame) frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+            updateHud();
+            timerId = setInterval(function () {
+              if (sessionEnded) return;
+              remainingSec -= 1;
+              if (remainingSec <= 0) {
+                remainingSec = 0;
+                updateHud();
+                endSession();
+                return;
+              }
+              updateHud();
+            }, 1000);
+            scheduleNextCircle();
+          }
+        }
+      });
+    }
+
+    if (!window.YT) {
+      var tag = document.createElement("script");
+      tag.src = "https://www.youtube.com/iframe_api";
+      var firstScript = document.getElementsByTagName("script")[0];
+      firstScript.parentNode.insertBefore(tag, firstScript);
+    } else if (window.YT && YT.Player) {
+      onYouTubeIframeAPIReady();
+    }
+  </script>
+</body>
+</html>
